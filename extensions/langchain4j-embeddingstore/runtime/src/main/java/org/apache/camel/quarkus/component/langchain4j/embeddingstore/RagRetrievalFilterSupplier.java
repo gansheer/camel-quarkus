@@ -21,9 +21,15 @@ import dev.langchain4j.store.embedding.filter.Filter;
 
 /**
  * The retrieval-side isolation hook: implemented as a CDI bean, consulted on <em>every</em>
- * retrieval performed by a {@link dev.langchain4j.rag.RetrievalAugmentor} produced by this
+ * embedding-store retrieval performed by a {@link dev.langchain4j.rag.RetrievalAugmentor} produced by this
  * extension. Segment metadata written at ingestion time (a tenant key, a classification, an
  * owner) isolates nothing on its own; this is what turns it into an access control.
+ *
+ * <p>
+ * It does not apply to the Camel retrievers an augmentor references: a store {@code Filter} cannot
+ * constrain a Camel route, so enforce the same isolation inside those routes with the invocation
+ * parameters. The build logs a warning when a filter supplier and a retriever-referencing augmentor
+ * coexist.
  *
  * <p>
  * Typical implementation: derive the caller's tenant from the request and return
