@@ -45,6 +45,13 @@
             <groupId>org.apache.camel.quarkus</groupId>
             <artifactId>camel-quarkus-langchain4j-embeddings</artifactId>
         </dependency>
+        <!-- The RAG bridge resolves declared retrievers through CamelRetrievers, and validates the names it
+             references at build time, so it needs the content-retriever extension. Kept as a hard dependency for
+             now; decoupling it into an SPI artifact with an optional dependency is a follow-up. -->
+        <dependency>
+            <groupId>org.apache.camel.quarkus</groupId>
+            <artifactId>camel-quarkus-langchain4j-content-retriever</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.apache.camel</groupId>
             <artifactId>camel-langchain4j-embeddingstore</artifactId>
