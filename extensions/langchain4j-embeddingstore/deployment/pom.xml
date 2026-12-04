@@ -38,6 +38,12 @@
             <groupId>org.apache.camel.quarkus</groupId>
             <artifactId>camel-quarkus-langchain4j-embeddings-deployment</artifactId>
         </dependency>
+        <!-- Consumes CamelRetrieverNamesBuildItem, so an augmentor referencing an undeclared retriever fails the
+             build. Kept as a hard dependency for now; see the runtime pom for the decoupling follow-up. -->
+        <dependency>
+            <groupId>org.apache.camel.quarkus</groupId>
+            <artifactId>camel-quarkus-langchain4j-content-retriever-deployment</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.apache.camel.quarkus</groupId>
             <artifactId>camel-quarkus-langchain4j-embeddingstore</artifactId>
@@ -45,6 +51,12 @@
         <dependency>
             <groupId>org.apache.camel.quarkus</groupId>
             <artifactId>camel-quarkus-support-langchain4j-ql4j-deployment</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- the retriever a test declares resolves its direct endpoint at startup -->
+        <dependency>
+            <groupId>org.apache.camel.quarkus</groupId>
+            <artifactId>camel-quarkus-direct</artifactId>
             <scope>test</scope>
         </dependency>
         <dependency>

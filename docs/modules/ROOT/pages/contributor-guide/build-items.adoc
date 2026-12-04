@@ -358,6 +358,19 @@ a|`String sourceCode`
 `boolean script`
 |===
 
+== LangChain4j Content Retriever
+
+[width="100%",cols="50,50",options="header"]
+|===
+| Class name | Attributes
+
+a|https://github.com/apache/camel-quarkus/blob/main/extensions/langchain4j-content-retriever/deployment/src/main/java/org/apache/camel/quarkus/component/langchain4j/content/retriever/deployment/CamelRetrieverNamesBuildItem.java[`org.apache.camel.quarkus.component.langchain4j.content.retriever.deployment.CamelRetrieverNamesBuildItem`,window=_blank]
+
+The names of every valid Camel retriever, declared in configuration or with `@Retriever`, so that the RAG
+bridge can check the retrievers its augmentors reference.
+a|`Set<String> names`
+|===
+
 == LangChain4j Embedding Store
 
 [width="100%",cols="50,50",options="header"]
