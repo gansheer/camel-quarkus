@@ -25,9 +25,13 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 import io.quarkus.arc.deployment.AdditionalBeanBuildItem;
+import io.quarkus.arc.deployment.BeanDiscoveryFinishedBuildItem;
+import io.quarkus.arc.deployment.InvokerFactoryBuildItem;
 import io.quarkus.arc.deployment.SyntheticBeanBuildItem;
 import io.quarkus.arc.deployment.SyntheticBeansRuntimeInitBuildItem;
 import io.quarkus.arc.deployment.ValidationPhaseBuildItem.ValidationErrorBuildItem;
+import io.quarkus.arc.processor.BeanInfo;
+import io.quarkus.arc.processor.InvokerInfo;
 import io.quarkus.deployment.annotations.BuildProducer;
 import io.quarkus.deployment.annotations.BuildStep;
 import io.quarkus.deployment.annotations.Consume;
@@ -38,7 +42,10 @@ import io.quarkus.deployment.builditem.CombinedIndexBuildItem;
 import io.quarkus.deployment.builditem.FeatureBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.NativeImageResourceBuildItem;
 import io.quarkus.deployment.builditem.nativeimage.ReflectiveClassBuildItem;
+import io.quarkus.deployment.recording.RecorderContext;
+import io.quarkus.runtime.RuntimeValue;
 import io.quarkus.runtime.configuration.ConfigurationException;
+import jakarta.enterprise.invoke.Invoker;
 import jakarta.inject.Singleton;
 import org.apache.camel.quarkus.component.langchain4j.ingest.Ingest;
 import org.apache.camel.quarkus.component.langchain4j.ingest.IngestBuildTimeConfig;
@@ -110,26 +117,26 @@ class Langchain4jIngestProcessor {
 
     /**
      * Discovers {@code @Ingest} builder methods: validated here (name charset, return type, no
-     * parameters, unique names, no collision with configuration-declared pipelines), invoked reflectively once
-     * at startup. Violations are reported as {@link ValidationErrorBuildItem}s — the channel every
-     * build-time check of this extension uses, so dev and test mode see them too, and all of them
-     * at once.
+     * parameters, unique names, no collision with configuration-declared pipelines). Violations are
+     * reported as {@link ValidationErrorBuildItem}s — the channel every build-time check of this
+     * extension uses, so dev and test mode see them too, and all of them at once.
+     *
+     * <p>
+     * The methods that pass are carried to {@link #createBuilderPipelineInvokers} as build items:
+     * generating their invokers needs the beans registered, which this step, by adding the declaring
+     * classes as beans, is still deciding.
      */
     @BuildStep
-    @Record(ExecutionTime.STATIC_INIT)
     void discoverBuilderPipelines(
             CombinedIndexBuildItem combinedIndex,
             IngestBuildTimeConfig config,
-            Langchain4jIngestRecorder recorder,
             BuildProducer<AdditionalBeanBuildItem> beans,
-            BuildProducer<ReflectiveClassBuildItem> reflectiveClasses,
-            BuildProducer<SyntheticBeanBuildItem> syntheticBeans,
+            BuildProducer<IngestBuilderMethodBuildItem> builderMethods,
             BuildProducer<ValidationErrorBuildItem> validationErrors) {
 
         DotName ingestAnnotation = DotName.createSimple(Ingest.class.getName());
         DotName pipelineType = DotName.createSimple(IngestPipeline.class.getName());
 
-        List<String> flatEntries = new ArrayList<>();
         Set<String> names = new HashSet<>();
         Set<String> beanClasses = new HashSet<>();
 
@@ -185,9 +192,7 @@ class Langchain4jIngestProcessor {
                 continue;
             }
 
-            flatEntries.add(name);
-            flatEntries.add(method.declaringClass().name().toString());
-            flatEntries.add(method.name());
+            builderMethods.produce(new IngestBuilderMethodBuildItem(name, method));
             beanClasses.add(method.declaringClass().name().toString());
         }
 
@@ -196,15 +201,48 @@ class Langchain4jIngestProcessor {
                     .addBeanClasses(beanClasses.toArray(new String[0]))
                     .setUnremovable()
                     .build());
-            reflectiveClasses.produce(ReflectiveClassBuildItem.builder(beanClasses.toArray(new String[0]))
-                    .methods()
-                    .build());
+        }
+    }
+
+    /**
+     * One ArC invoker per {@code @Ingest} method, so the method is called without reflection and a
+     * {@code @Dependent} declaring bean is destroyed after the call.
+     */
+    @BuildStep
+    @Record(ExecutionTime.RUNTIME_INIT)
+    void createBuilderPipelineInvokers(
+            BeanDiscoveryFinishedBuildItem beanDiscovery,
+            InvokerFactoryBuildItem invokerFactory,
+            List<IngestBuilderMethodBuildItem> builderMethods,
+            Langchain4jIngestRecorder recorder,
+            RecorderContext recorderContext,
+            BuildProducer<SyntheticBeanBuildItem> syntheticBeans) {
+
+        List<String> flatEntries = new ArrayList<>(builderMethods.size() * 3);
+        List<RuntimeValue<Invoker<Object, Object>>> invokers = new ArrayList<>(builderMethods.size());
+        for (IngestBuilderMethodBuildItem builderMethod : builderMethods) {
+            MethodInfo method = builderMethod.getMethod();
+            BeanInfo bean = beanDiscovery.beanStream()
+                    .classBeans()
+                    .withBeanClass(method.declaringClass().name())
+                    .firstResult()
+                    .orElseThrow(() -> new ConfigurationException(
+                            "@Ingest method " + method.declaringClass().name() + "#" + method.name()
+                                    + " must be declared on a CDI bean class, but no such bean exists"));
+            InvokerInfo invoker = invokerFactory.createInvoker(bean, method)
+                    .withInstanceLookup()
+                    .build();
+            flatEntries.add(builderMethod.getName());
+            flatEntries.add(method.declaringClass().name().toString());
+            flatEntries.add(method.name());
+            invokers.add(recorderContext.newInstance(invoker.getClassName()));
         }
 
         syntheticBeans.produce(SyntheticBeanBuildItem.configure(IngestBuilderPipelines.class)
                 .scope(Singleton.class)
                 .unremovable()
-                .runtimeValue(recorder.createBuilderPipelines(flatEntries))
+                .setRuntimeInit()
+                .runtimeValue(recorder.createBuilderPipelines(flatEntries, invokers))
                 .done());
     }
 
