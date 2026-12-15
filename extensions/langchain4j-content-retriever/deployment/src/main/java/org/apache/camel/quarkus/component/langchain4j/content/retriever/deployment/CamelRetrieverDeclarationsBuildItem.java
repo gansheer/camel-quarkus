@@ -16,23 +16,32 @@
  */
 package org.apache.camel.quarkus.component.langchain4j.content.retriever.deployment;
 
-import java.util.Set;
+import java.util.List;
+import java.util.Map;
 
 import io.quarkus.builder.item.SimpleBuildItem;
+import org.jboss.jandex.MethodInfo;
 
 /**
- * The classes declaring a valid {@code @Retriever} method, whose bean resolution is checked once ArC has discovered
- * the beans.
+ * The valid retriever declarations, carried from discovery to the steps that need the beans discovered: the check of
+ * the {@code @Retriever} declaring beans and the creation of the ArC invoker of each {@code @Retriever} method.
  */
-public final class CamelRetrieverDeclaringClassesBuildItem extends SimpleBuildItem {
+public final class CamelRetrieverDeclarationsBuildItem extends SimpleBuildItem {
 
-    private final Set<String> declaringClasses;
+    private final List<String> configNames;
+    private final Map<String, MethodInfo> builderMethods;
 
-    public CamelRetrieverDeclaringClassesBuildItem(Set<String> declaringClasses) {
-        this.declaringClasses = Set.copyOf(declaringClasses);
+    public CamelRetrieverDeclarationsBuildItem(List<String> configNames, Map<String, MethodInfo> builderMethods) {
+        this.configNames = List.copyOf(configNames);
+        this.builderMethods = Map.copyOf(builderMethods);
     }
 
-    public Set<String> getDeclaringClasses() {
-        return declaringClasses;
+    public List<String> getConfigNames() {
+        return configNames;
+    }
+
+    /** The {@code @Retriever} methods by retriever name. */
+    public Map<String, MethodInfo> getBuilderMethods() {
+        return builderMethods;
     }
 }
