@@ -31,6 +31,9 @@ import io.quarkus.runtime.annotations.Recorder;
 import jakarta.enterprise.inject.Any;
 import jakarta.enterprise.inject.spi.Bean;
 import jakarta.enterprise.util.TypeLiteral;
+import org.apache.camel.quarkus.component.langchain4j.embeddingstore.DefaultRetrievalAugmentorSupplier.Routing;
+import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagBridgeConfig.Router;
+import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagBridgeConfig.RouterFallback;
 import org.apache.camel.spi.Registry;
 import org.jboss.logging.Logger;
 
@@ -88,11 +91,15 @@ public class Langchain4jEmbeddingstoreRecorder {
     /**
      * @param retrieverNames the Camel retrievers the augmentor references; a {@code null} store name with retrievers
      *                       means the augmentor retrieves from Camel only
+     * @param descriptions   with {@link Router#LANGUAGE_MODEL}, one per source: the store first, if any, then the
+     *                       retrievers in reference order
      */
     public Supplier<RetrievalAugmentor> createConfiguredRetrievalAugmentorSupplier(String augmentorName,
-            String embeddingStoreName, String embeddingModelName, List<String> retrieverNames) {
+            String embeddingStoreName, String embeddingModelName, List<String> retrieverNames, Router router,
+            String routerModelName, RouterFallback routerFallback, List<String> descriptions) {
         return new DefaultRetrievalAugmentorSupplier(embeddingStoreName, embeddingModelName, augmentorName,
-                embeddingStoreName != null, retrieverNames);
+                embeddingStoreName != null, retrieverNames,
+                new Routing(router, routerModelName, routerFallback, descriptions));
     }
 
     /**

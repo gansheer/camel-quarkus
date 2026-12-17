@@ -54,6 +54,8 @@ import org.apache.camel.quarkus.component.langchain4j.embeddingstore.Langchain4j
 import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagAugmentorName;
 import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagBridgeConfig;
 import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagBridgeConfig.AugmentorConfig;
+import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagBridgeConfig.Router;
+import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagBridgeConfig.RouterFallback;
 import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagRetrievalFilterSupplier;
 import org.apache.camel.quarkus.component.support.langchain4j.content.retriever.spi.deployment.CamelRetrieverNamesBuildItem;
 import org.apache.camel.quarkus.core.deployment.spi.AnnouncedSyntheticBeanBuildItem;
@@ -199,6 +201,7 @@ class Langchain4jEmbeddingstoreRagProcessor {
         Set<String> knownRetrievers = camelRetrievers.stream()
                 .flatMap(item -> item.getNames().stream())
                 .collect(Collectors.toSet());
+        Map<String, String> descriptions = retrieverDescriptions(camelRetrievers);
         for (Map.Entry<String, AugmentorConfig> entry : ragBridgeConfig.augmentors().entrySet()) {
             AugmentorConfig cfg = entry.getValue();
             List<String> retrieverNames = List.copyOf(cfg.retrievers().orElse(List.of()));
@@ -208,10 +211,20 @@ class Langchain4jEmbeddingstoreRagProcessor {
                         + "extension is not present. Add the camel-quarkus-langchain4j-content-retriever dependency, "
                         + "or remove quarkus.camel.langchain4j.rag.augmentors." + entry.getKey() + ".retrievers.");
             }
-            validateAugmentor(entry.getKey(), new AugmentorDefinition(cfg.embeddingStoreName().orElse(null),
-                    cfg.embeddingModelName().orElse(null), cfg.defaultAugmentor(), retrieverNames),
-                    knownRetrievers);
+            AugmentorDefinition def = AugmentorDefinition.of(cfg);
+            validateAugmentor(entry.getKey(), def, knownRetrievers);
+            validateRouting(entry.getKey(), def, descriptions);
         }
+    }
+
+    private static Map<String, String> retrieverDescriptions(List<CamelRetrieverNamesBuildItem> camelRetrievers) {
+        Map<String, String> descriptions = new TreeMap<>();
+        for (CamelRetrieverNamesBuildItem item : camelRetrievers) {
+            for (String name : item.getNames()) {
+                item.getDescription(name).ifPresent(description -> descriptions.put(name, description));
+            }
+        }
+        return descriptions;
     }
 
     /**
@@ -247,6 +260,7 @@ class Langchain4jEmbeddingstoreRagProcessor {
             BeanDiscoveryFinishedBuildItem beanDiscovery,
             List<AnnouncedSyntheticBeanBuildItem> announcedSyntheticBeans,
             RagBridgeConfig ragBridgeConfig,
+            List<CamelRetrieverNamesBuildItem> camelRetrievers,
             Langchain4jEmbeddingstoreRecorder recorder,
             BuildProducer<SyntheticBeanBuildItem> syntheticBeans,
             BuildProducer<DefaultRetrievalAugmentorBuildItem> defaultAugmentor) {
@@ -259,14 +273,11 @@ class Langchain4jEmbeddingstoreRagProcessor {
         // them reads the same on every build - SmallRye's map is not declaration-ordered.
         Map<String, AugmentorDefinition> effective = new TreeMap<>();
         for (Map.Entry<String, AugmentorConfig> entry : ragBridgeConfig.augmentors().entrySet()) {
-            AugmentorConfig cfg = entry.getValue();
-            AugmentorDefinition def = new AugmentorDefinition(cfg.embeddingStoreName().orElse(null),
-                    cfg.embeddingModelName().orElse(null), cfg.defaultAugmentor(),
-                    List.copyOf(cfg.retrievers().orElse(List.of())));
-            effective.put(entry.getKey(), def);
+            effective.put(entry.getKey(), AugmentorDefinition.of(entry.getValue()));
         }
 
         if (!effective.isEmpty()) {
+            Map<String, String> retrieverDescriptions = retrieverDescriptions(camelRetrievers);
             String designatedDefault = resolveDesignatedDefault(effective, defaultProvider);
 
             for (Map.Entry<String, AugmentorDefinition> entry : effective.entrySet()) {
@@ -281,13 +292,24 @@ class Langchain4jEmbeddingstoreRagProcessor {
                 LOG.debugf("Registering named RetrievalAugmentor '%s' backed by %s%s", name, sources,
                         name.equals(designatedDefault) ? " (default)" : "");
 
+                RouterDefinition router = def.router();
+                List<String> descriptions = new ArrayList<>();
+                if (router.router() == Router.LANGUAGE_MODEL) {
+                    // validateRouting has checked that every source has one
+                    if (def.embeddingStoreName() != null) {
+                        descriptions.add(router.embeddingStoreDescription());
+                    }
+                    def.retrieverNames().forEach(retriever -> descriptions.add(retrieverDescriptions.get(retriever)));
+                }
+
                 SyntheticBeanBuildItem.ExtendedBeanConfigurator configurator = SyntheticBeanBuildItem
                         .configure(RetrievalAugmentor.class)
                         .scope(ApplicationScoped.class)
                         .addQualifier().annotation(Named.class).addValue("value", name).done()
                         .setRuntimeInit()
                         .supplier(recorder.createConfiguredRetrievalAugmentorSupplier(name,
-                                def.embeddingStoreName(), def.embeddingModelName(), def.retrieverNames()));
+                                def.embeddingStoreName(), def.embeddingModelName(), def.retrieverNames(),
+                                router.router(), router.modelName(), router.fallback(), descriptions));
 
                 if (name.equals(designatedDefault)) {
                     // keeps @Named only: the implicit @Default makes it the one candidate the
@@ -453,13 +475,94 @@ class Langchain4jEmbeddingstoreRagProcessor {
         }
     }
 
-    /** @param embeddingStoreName {@code null} when the augmentor retrieves from Camel retrievers only */
+    /**
+     * The {@code language-model} router asks a model to pick sources from their descriptions, so every source needs
+     * one, and what it does when the model gives no usable answer changes what the answer is based on, so it must be
+     * chosen. With the {@code default} router those settings would have no effect: they fail the build rather than
+     * suggest a routing that does not happen. Retriever descriptions are exempt, since another augmentor may use them.
+     *
+     * @param retrieverDescriptions by retriever name; a retriever without a description has no entry
+     */
+    static void validateRouting(String name, AugmentorDefinition def, Map<String, String> retrieverDescriptions) {
+        String prefix = "quarkus.camel.langchain4j.rag.augmentors." + name + ".";
+        RouterDefinition router = def.router();
+        if (def.embeddingStoreName() == null && router.embeddingStoreDescription() != null) {
+            throw new ConfigurationException("Retrieval augmentor '" + name + "' sets " + prefix
+                    + "embedding-store-description without .embedding-store-name, so the description would never be "
+                    + "used. Set .embedding-store-name, or remove .embedding-store-description.");
+        }
+        if (router.router() == Router.DEFAULT) {
+            List<String> unused = new ArrayList<>();
+            if (router.modelName() != null) {
+                unused.add(prefix + "router-model-name");
+            }
+            if (router.fallback() != null) {
+                unused.add(prefix + "router-fallback");
+            }
+            if (router.embeddingStoreDescription() != null) {
+                unused.add(prefix + "embedding-store-description");
+            }
+            if (!unused.isEmpty()) {
+                throw new ConfigurationException("Retrieval augmentor '" + name + "' sets " + unused
+                        + ", which only the language-model router uses, but its router is 'default', which retrieves "
+                        + "from every source on every query. Set " + prefix + "router=language-model, or remove them.");
+            }
+            return;
+        }
+        if (router.fallback() == null) {
+            throw new ConfigurationException("Retrieval augmentor '" + name + "' routes with a language model but "
+                    + "sets no fallback for a failed model call or an answer that names no known source. Set " + prefix
+                    + "router-fallback to do-not-route (retrieve nothing), route-to-all (retrieve from every source) "
+                    + "or fail (fail the AI service call).");
+        }
+        List<String> missing = new ArrayList<>();
+        if (def.embeddingStoreName() != null && router.embeddingStoreDescription() == null) {
+            missing.add(prefix + "embedding-store-description");
+        }
+        for (String retriever : def.retrieverNames()) {
+            if (!retrieverDescriptions.containsKey(retriever)) {
+                missing.add("quarkus.camel.langchain4j.retriever." + retriever + ".description (or @Retriever(value = \""
+                        + retriever + "\", description = ...))");
+            }
+        }
+        if (!missing.isEmpty()) {
+            throw new ConfigurationException("Retrieval augmentor '" + name + "' routes with a language model, which "
+                    + "picks the sources of each query from their descriptions, but some sources have none. Set "
+                    + String.join(", ", missing) + ".");
+        }
+    }
+
+    /**
+     * @param embeddingStoreName {@code null} when the augmentor retrieves from Camel retrievers only
+     * @param retrieverNames     in reference order, the order of the router options
+     */
     record AugmentorDefinition(String embeddingStoreName, String embeddingModelName, boolean markedDefault,
-            List<String> retrieverNames) {
+            List<String> retrieverNames, RouterDefinition router) {
 
         AugmentorDefinition(String embeddingStoreName, String embeddingModelName, boolean markedDefault) {
             this(embeddingStoreName, embeddingModelName, markedDefault, List.of());
         }
+
+        AugmentorDefinition(String embeddingStoreName, String embeddingModelName, boolean markedDefault,
+                List<String> retrieverNames) {
+            this(embeddingStoreName, embeddingModelName, markedDefault, retrieverNames, RouterDefinition.DEFAULT);
+        }
+
+        static AugmentorDefinition of(AugmentorConfig cfg) {
+            return new AugmentorDefinition(cfg.embeddingStoreName().orElse(null),
+                    cfg.embeddingModelName().orElse(null), cfg.defaultAugmentor(),
+                    List.copyOf(cfg.retrievers().orElse(List.of())),
+                    new RouterDefinition(cfg.router(), cfg.routerModelName().orElse(null),
+                            cfg.routerFallback().orElse(null), cfg.embeddingStoreDescription()
+                                    .filter(description -> !description.isBlank()).map(String::strip).orElse(null)));
+        }
+    }
+
+    /** How an augmentor chooses its sources; the nullable values are unset. */
+    record RouterDefinition(Router router, String modelName, RouterFallback fallback,
+            String embeddingStoreDescription) {
+
+        static final RouterDefinition DEFAULT = new RouterDefinition(Router.DEFAULT, null, null, null);
     }
 
     /**

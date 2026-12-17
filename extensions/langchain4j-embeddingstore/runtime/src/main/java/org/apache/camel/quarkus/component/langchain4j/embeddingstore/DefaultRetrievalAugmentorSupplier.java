@@ -18,12 +18,14 @@ package org.apache.camel.quarkus.component.langchain4j.embeddingstore;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
 import dev.langchain4j.data.document.Metadata;
 import dev.langchain4j.data.segment.TextSegment;
+import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.embedding.EmbeddingModel;
 import dev.langchain4j.rag.DefaultRetrievalAugmentor;
 import dev.langchain4j.rag.RetrievalAugmentor;
@@ -32,13 +34,17 @@ import dev.langchain4j.rag.content.injector.DefaultContentInjector;
 import dev.langchain4j.rag.content.retriever.ContentRetriever;
 import dev.langchain4j.rag.content.retriever.EmbeddingStoreContentRetriever;
 import dev.langchain4j.rag.query.router.DefaultQueryRouter;
+import dev.langchain4j.rag.query.router.LanguageModelQueryRouter;
 import dev.langchain4j.store.embedding.EmbeddingStore;
 import io.quarkiverse.langchain4j.EmbeddingStoreName;
+import io.quarkiverse.langchain4j.ModelName;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.InstanceHandle;
 import jakarta.enterprise.inject.literal.NamedLiteral;
 import jakarta.enterprise.util.TypeLiteral;
 import org.apache.camel.component.langchain4j.core.rag.CamelContentRetrieverConstants;
+import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagBridgeConfig.Router;
+import org.apache.camel.quarkus.component.langchain4j.embeddingstore.RagBridgeConfig.RouterFallback;
 import org.jboss.logging.Logger;
 
 /**
@@ -58,6 +64,7 @@ public class DefaultRetrievalAugmentorSupplier implements Supplier<RetrievalAugm
     private final String embeddingModelName;
     private final boolean useEmbeddingStore;
     private final List<String> retrieverNames;
+    private final Routing routing;
 
     public DefaultRetrievalAugmentorSupplier() {
         this(null, null);
@@ -74,15 +81,22 @@ public class DefaultRetrievalAugmentorSupplier implements Supplier<RetrievalAugm
 
     public DefaultRetrievalAugmentorSupplier(String embeddingStoreName, String embeddingModelName,
             String augmentorName, boolean useEmbeddingStore, List<String> retrieverNames) {
+        this(embeddingStoreName, embeddingModelName, augmentorName, useEmbeddingStore, retrieverNames, Routing.ALL);
+    }
+
+    public DefaultRetrievalAugmentorSupplier(String embeddingStoreName, String embeddingModelName,
+            String augmentorName, boolean useEmbeddingStore, List<String> retrieverNames, Routing routing) {
         this.embeddingStoreName = embeddingStoreName;
         this.embeddingModelName = embeddingModelName;
         this.augmentorName = augmentorName;
         this.useEmbeddingStore = useEmbeddingStore;
         this.retrieverNames = List.copyOf(retrieverNames);
+        this.routing = routing;
     }
 
     @Override
     public RetrievalAugmentor get() {
+        // in source order, the order of the descriptions
         List<ContentRetriever> retrievers = new ArrayList<>();
         boolean filterSupplierActive = false;
         if (useEmbeddingStore) {
@@ -121,7 +135,9 @@ public class DefaultRetrievalAugmentorSupplier implements Supplier<RetrievalAugm
             // A Camel retriever still runs its route on its own bounded pool.
             augmentor.executor(Runnable::run);
         }
-        if (retrievers.size() == 1) {
+        if (routing.router() == Router.LANGUAGE_MODEL) {
+            augmentor.queryRouter(languageModelRouter(retrievers));
+        } else if (retrievers.size() == 1) {
             augmentor.contentRetriever(retrievers.get(0));
         } else {
             // every source on every query, with no model call
@@ -135,6 +151,47 @@ public class DefaultRetrievalAugmentorSupplier implements Supplier<RetrievalAugm
                     .build());
         }
         return augmentor.build();
+    }
+
+    private LanguageModelQueryRouter languageModelRouter(List<ContentRetriever> retrievers) {
+        // insertion order numbers the options of the router prompt, so it stays the same from one query to the next
+        Map<ContentRetriever, String> catalog = new LinkedHashMap<>();
+        for (int i = 0; i < retrievers.size(); i++) {
+            catalog.put(retrievers.get(i), routing.descriptions().get(i));
+        }
+        LOG.debugf("Retrieval augmentor '%s' routes with a language model, falling back to %s", augmentorName,
+                routing.fallback());
+        return LanguageModelQueryRouter.builder()
+                .chatModel(routerModel())
+                .retrieverToDescription(catalog)
+                .fallbackStrategy(switch (routing.fallback()) {
+                case DO_NOT_ROUTE -> LanguageModelQueryRouter.FallbackStrategy.DO_NOT_ROUTE;
+                case ROUTE_TO_ALL -> LanguageModelQueryRouter.FallbackStrategy.ROUTE_TO_ALL;
+                case FAIL -> LanguageModelQueryRouter.FallbackStrategy.FAIL;
+                })
+                .build();
+    }
+
+    private ChatModel routerModel() {
+        String name = routing.modelName();
+        if (name == null) {
+            ChatModel model = Arc.container().instance(ChatModel.class).get();
+            if (model == null) {
+                throw new IllegalStateException("No default ChatModel CDI bean found for the language-model router "
+                        + "of retrieval augmentor '" + augmentorName + "'. Configure a chat model, or select one with "
+                        + "quarkus.camel.langchain4j.rag.augmentors." + augmentorName + ".router-model-name");
+            }
+            return model;
+        }
+        ChatModel model = Arc.container().instance(ChatModel.class, ModelName.Literal.of(name)).get();
+        if (model == null) {
+            model = Arc.container().instance(ChatModel.class, NamedLiteral.of(name)).get();
+        }
+        if (model == null) {
+            throw new IllegalStateException("No ChatModel CDI bean found with @ModelName(\"" + name + "\") or @Named(\""
+                    + name + "\") for the language-model router of retrieval augmentor '" + augmentorName + "'");
+        }
+        return model;
     }
 
     private StoreRetriever embeddingStoreRetriever() {
@@ -230,6 +287,22 @@ public class DefaultRetrievalAugmentorSupplier implements Supplier<RetrievalAugm
                     metadata.get(CamelContentRetrieverConstants.INGEST_METADATA_DOCUMENT_ID));
         }
         return Content.from(TextSegment.from(segment.text(), Metadata.from(metadata)), content.metadata());
+    }
+
+    /**
+     * How the augmentor chooses the sources of each query.
+     *
+     * @param descriptions with {@link Router#LANGUAGE_MODEL}, one per source in source order: the embedding store
+     *                     first, if any, then the Camel retrievers
+     */
+    public record Routing(Router router, String modelName, RouterFallback fallback, List<String> descriptions) {
+
+        /** Every source on every query. */
+        public static final Routing ALL = new Routing(Router.DEFAULT, null, null, List.of());
+
+        public Routing {
+            descriptions = List.copyOf(descriptions);
+        }
     }
 
     /** The store retriever, and whether a {@link RagRetrievalFilterSupplier} was bound to it. */

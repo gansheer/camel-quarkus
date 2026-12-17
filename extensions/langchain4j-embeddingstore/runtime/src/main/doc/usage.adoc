@@ -100,6 +100,30 @@ quarkus.camel.langchain4j.rag.augmentors.assistant.embedding-store-name=policies
 
 The augmentor calls every source on every query and puts `camel_retrieval_source` and `camel_retrieval_document_id` into the prompt, so the answer can name its sources. Embedding-store items are tagged with the store name, and `camel_retrieval_document_id` is present when the segment carries one or, as for the content the ingest extension stores, a `camel_ingest_document_id`, which the bridge copies to the citation id whatever its type, so a mixed augmentor cites the store like a Camel retriever. A store and a retriever cannot share a name: both would tag their content with the same `camel_retrieval_source`. An augmentor needs an embedding store or at least one retriever, a reference to an undeclared retriever fails the build, and so does `embedding-model-name` without `embedding-store-name`, since the model only embeds the query for the store.
 
-Retrieval stays on the caller's thread while a `RagRetrievalFilterSupplier` filters the store, even with several sources, so the CDI request context is active when it computes the filter; the sources then run one after another, so their timeouts add up. Without a filter supplier there is no request-scoped state to preserve, so LangChain4j retrieves the sources in parallel. A Camel retriever still runs its route on its own bounded pool either way. A language-model query router, which will pick the relevant sources per query, will need a per-retriever description; it is not part of this bridge yet.
+Retrieval stays on the caller's thread while a `RagRetrievalFilterSupplier` filters the store, even with several sources, so the CDI request context is active when it computes the filter; the sources then run one after another, so their timeouts add up. Without a filter supplier there is no request-scoped state to preserve, so LangChain4j retrieves the sources in parallel. A Camel retriever still runs its route on its own bounded pool either way.
+
+==== Choosing the sources of each query
+
+By default an augmentor retrieves from every source on every query, with no model call. With `router=language-model`, a chat model reads a description of each source and picks the ones relevant to the query, at the cost of one more model call per query:
+
+[source,properties]
+----
+quarkus.camel.langchain4j.retriever.orders.uri=direct:orders
+quarkus.camel.langchain4j.retriever.orders.description=The customer's orders of the last 30 days, with status and carrier tracking
+
+quarkus.camel.langchain4j.rag.augmentors.assistant.retrievers=orders,kb
+quarkus.camel.langchain4j.rag.augmentors.assistant.embedding-store-name=policies
+quarkus.camel.langchain4j.rag.augmentors.assistant.embedding-store-description=Official return and refund policy documents
+quarkus.camel.langchain4j.rag.augmentors.assistant.router=language-model
+quarkus.camel.langchain4j.rag.augmentors.assistant.router-fallback=route-to-all
+# optional: the ChatModel bean, by @ModelName or @Named; the default ChatModel otherwise
+quarkus.camel.langchain4j.rag.augmentors.assistant.router-model-name=router
+----
+
+A retriever carries its own description, so every augmentor that references it shares it: `quarkus.camel.langchain4j.retriever.<name>.description`, or `@Retriever(value = "kb", description = "...")` for a retriever declared in Java. The embedding store is described per augmentor with `embedding-store-description`. Descriptions are fixed at build time, and a description says when to use the source, not how to query it: routing quality depends on it.
+
+The build fails when a `language-model` augmentor has a source without a description, or no `router-fallback`. The fallback applies when the model call fails or its answer names no known source: `do-not-route` answers without retrieved content, `route-to-all` retrieves from every source, `fail` fails the AI service call. Since each choice changes what the answer is based on, none is taken by default. With the `default` router, setting `router-model-name`, `router-fallback` or `embedding-store-description` fails the build, since they would have no effect.
+
+The router sends the user's question to the router model, along with the source descriptions. Retrieval of the chosen sources follows the threading rules above.
 
 NOTE: The bridge does not bring the `langchain4j-content-retriever` extension. When an augmentor references Camel retrievers, add the `camel-quarkus-langchain4j-content-retriever` dependency: the build fails with a clear error if it is missing. Applications that only use the embedding store do not get that extension, its `quarkus.camel.langchain4j.retriever.*` configuration namespace or its startup checks.

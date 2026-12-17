@@ -26,7 +26,7 @@ import java.lang.annotation.Target;
  * configuration:
  *
  * <pre>
- * &#64;Retriever("orders")
+ * &#64;Retriever(value = "orders", description = "The customer's orders of the last 30 days, with status")
  * RetrieverSpec orders() {
  *     return RetrieverSpec.endpoint("direct:orders")
  *             .timeout(Duration.ofSeconds(2))
@@ -45,4 +45,11 @@ public @interface Retriever {
 
     /** The retriever name: its bean name and its {@code camel_retrieval_source}. */
     String value();
+
+    /**
+     * What the retriever holds, for a language-model query router choosing the sources of each query, as
+     * {@code quarkus.camel.langchain4j.retriever.<name>.description} for a configured retriever. Empty means none:
+     * required only when a RAG bridge augmentor with {@code router=language-model} references the retriever.
+     */
+    String description() default "";
 }

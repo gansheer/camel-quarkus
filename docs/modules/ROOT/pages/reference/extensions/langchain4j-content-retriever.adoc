@@ -52,6 +52,8 @@ quarkus.camel.langchain4j.retriever.orders.uri=direct:orders
 quarkus.camel.langchain4j.retriever.orders.timeout=2s
 quarkus.camel.langchain4j.retriever.orders.on-error=empty
 quarkus.camel.langchain4j.retriever.orders.document-id-key=orderId
+# for an augmentor that routes with a language model
+quarkus.camel.langchain4j.retriever.orders.description=The customer's orders of the last 30 days, with status
 ----
 
 or with a `@Retriever` method on a CDI bean, its Java twin:
@@ -61,7 +63,7 @@ or with a `@Retriever` method on a CDI bean, its Java twin:
 @ApplicationScoped
 public class Retrievers {
 
-    @Retriever("kb")
+    @Retriever(value = "kb", description = "Support articles: delivery delays, returns, refunds")
     RetrieverSpec kb() {
         return RetrieverSpec.endpoint("direct:kb")
                 .timeout(Duration.ofSeconds(2))
@@ -70,7 +72,7 @@ public class Retrievers {
 }
 ----
 
-Each retriever is a `@Named("<name>")` `ContentRetriever` bean, registered with the Camel context, which starts and stops it; a URI the Camel context cannot resolve fails the startup, while a resolvable endpoint whose route does not exist, such as a mistyped `direct:` route, fails each call. The bean name shares the CDI namespace, but only a `ContentRetriever` bean competes with it for the by-name lookup the augmentor performs: a `ContentRetriever` bean whose name — the `@Named` value or, without one, the decapitalized class name, whether the application declares it or another extension registers it synthetically — matches a retriever fails the build, so keep retriever names and `ContentRetriever` bean names apart. A bean of any other type may share a retriever's name. The `uri` declares the retriever at build time and is read at runtime, like the other settings — `timeout`, `on-error`, `max-results`, `max-chars`, `concurrency`, `queue-capacity`, `document-id-key` — which take the defaults of the table in <<extensions-langchain4j-content-retriever-usage-failure-and-cost-control,Failure and cost control>>: a placeholder in the URI is resolved when the retriever starts, so a credential it carries is not baked into the application. The URI must be present when the application is built; setting it only at runtime does not create the retriever. A `@Retriever` method runs once, at startup. Its declaring bean must be `@ApplicationScoped`, `@Singleton` or `@Dependent`: the method runs before the application serves requests, so a `@RequestScoped` bean has no active context. Retrievers are created as the Camel context starts, so a bean initialized earlier, an `@Startup` bean for instance, must inject an `Instance<ContentRetriever>` and resolve it later, not during its own initialization. Its name must not collide with a configured retriever, which fails the build, and its settings all come from the `RetrieverSpec`: setting `quarkus.camel.langchain4j.retriever.<name>.*` for it fails the startup rather than being silently ignored.
+Each retriever is a `@Named("<name>")` `ContentRetriever` bean, registered with the Camel context, which starts and stops it; a URI the Camel context cannot resolve fails the startup, while a resolvable endpoint whose route does not exist, such as a mistyped `direct:` route, fails each call. The bean name shares the CDI namespace, but only a `ContentRetriever` bean competes with it for the by-name lookup the augmentor performs: a `ContentRetriever` bean whose name — the `@Named` value or, without one, the decapitalized class name, whether the application declares it or another extension registers it synthetically — matches a retriever fails the build, so keep retriever names and `ContentRetriever` bean names apart. A bean of any other type may share a retriever's name. The `uri` declares the retriever at build time and is read at runtime, like the other settings — `timeout`, `on-error`, `max-results`, `max-chars`, `concurrency`, `queue-capacity`, `document-id-key` — which take the defaults of the table in <<extensions-langchain4j-content-retriever-usage-failure-and-cost-control,Failure and cost control>>: a placeholder in the URI is resolved when the retriever starts, so a credential it carries is not baked into the application. The URI must be present when the application is built; setting it only at runtime does not create the retriever. A `@Retriever` method runs once, at startup. Its declaring bean must be `@ApplicationScoped`, `@Singleton` or `@Dependent`: the method runs before the application serves requests, so a `@RequestScoped` bean has no active context. Retrievers are created as the Camel context starts, so a bean initialized earlier, an `@Startup` bean for instance, must inject an `Instance<ContentRetriever>` and resolve it later, not during its own initialization. Its name must not collide with a configured retriever, which fails the build, and its settings all come from the `RetrieverSpec`: setting `quarkus.camel.langchain4j.retriever.<name>.*` for it fails the startup rather than being silently ignored. The optional `description` is the exception: it is build-time metadata for a xref:reference/extensions/langchain4j-embeddingstore.adoc#extensions-langchain4j-embeddingstore-usage-choosing-the-sources-of-each-query[language-model router], read from `quarkus.camel.langchain4j.retriever.<name>.description` for a configured retriever and from `@Retriever(description = ...)` for a `@Retriever` one, where setting it in configuration fails the build. A description alone, without a `uri`, declares nothing and fails the build too.
 
 A retriever is used by a retrieval augmentor: either the xref:reference/extensions/langchain4j-embeddingstore.adoc#extensions-langchain4j-embeddingstore-usage-camel-retrievers-in-a-retrieval-augmentor[RAG augmentor bridge] of the `langchain4j-embeddingstore` extension, configured with properties, or an augmentor wired by hand, injecting the retriever with `@Named("<name>") ContentRetriever`.
 
@@ -213,6 +215,15 @@ This extension is designed and tested to work together with https://docs.quarkiv
 |===
 | Configuration property | Type | Default
 
+
+a|icon:lock[title=Fixed at build time] [[quarkus-camel-langchain4j-retriever-retriever-name-description]]`link:#quarkus-camel-langchain4j-retriever-retriever-name-description[quarkus.camel.langchain4j.retriever."retriever-name".description]`
+
+What the retriever holds, for a language-model query router choosing the sources of each query: say when to
+use the source ("the customer's orders of the last 30 days, with status"), not how to query it. Required
+only when a RAG bridge augmentor with `router=language-model` references the retriever. Fixed at build
+time. A `@Retriever` retriever sets it with `@Retriever(description = ...)`.
+| `string`
+| 
 
 a| [[quarkus-camel-langchain4j-retriever-retriever-name-uri]]`link:#quarkus-camel-langchain4j-retriever-retriever-name-uri[quarkus.camel.langchain4j.retriever."retriever-name".uri]`
 

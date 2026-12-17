@@ -17,6 +17,7 @@
 package org.apache.camel.quarkus.component.langchain4j.content.retriever;
 
 import java.util.Map;
+import java.util.Optional;
 
 import io.quarkus.runtime.annotations.ConfigDocIgnore;
 import io.quarkus.runtime.annotations.ConfigDocMapKey;
@@ -26,10 +27,10 @@ import io.smallrye.config.ConfigMapping;
 import io.smallrye.config.WithParentName;
 
 /**
- * Discovers the retrievers declared in configuration, so one bean per name exists at build time. The values are not
- * read: the build-time mapping is not stored in the application, and the {@code uri} is runtime configuration read
- * from {@link RetrieverRunTimeConfig}, so placeholders in it, and the credentials they may hide, stay out of the built
- * artifact.
+ * Discovers the retrievers declared in configuration, so one bean per name exists at build time. The {@code uri} value
+ * is not read: the build-time mapping is not stored in the application, and the {@code uri} is runtime configuration
+ * read from {@link RetrieverRunTimeConfig}, so placeholders in it, and the credentials they may hide, stay out of the
+ * built artifact. The {@code description} is read at build time, so that the RAG bridge can check it.
  */
 @ConfigMapping(prefix = "quarkus.camel.langchain4j.retriever")
 @ConfigRoot(phase = ConfigPhase.BUILD_TIME)
@@ -54,6 +55,16 @@ public interface RetrieverBuildTimeConfig {
          * from {@link RetrieverRunTimeConfig}.
          */
         @ConfigDocIgnore
-        String uri();
+        Optional<String> uri();
+
+        /**
+         * What the retriever holds, for a language-model query router choosing the sources of each query: say when to
+         * use the source ("the customer's orders of the last 30 days, with status"), not how to query it. Required
+         * only when a RAG bridge augmentor with `router=language-model` references the retriever. Fixed at build
+         * time. A `@Retriever` retriever sets it with `@Retriever(description = ...)`.
+         *
+         * @asciidoclet
+         */
+        Optional<String> description();
     }
 }

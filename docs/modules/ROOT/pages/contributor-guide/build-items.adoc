@@ -460,10 +460,13 @@ a|`String name`
 
 a|https://github.com/apache/camel-quarkus/blob/main/extensions-support/langchain4j-content-retriever-spi/deployment/src/main/java/org/apache/camel/quarkus/component/support/langchain4j/content/retriever/spi/deployment/CamelRetrieverNamesBuildItem.java[`org.apache.camel.quarkus.component.support.langchain4j.content.retriever.spi.deployment.CamelRetrieverNamesBuildItem`,window=_blank]
 
-The names of every valid Camel retriever, declared in configuration or with `@Retriever`, so that the RAG
-bridge can check the retrievers its augmentors reference. Multi, so a consumer gets an empty list when the
-`langchain4j-content-retriever` extension is not present.
+The names of every valid Camel retriever, declared in configuration or with `@Retriever`, and their
+descriptions, so that the RAG bridge can check the retrievers its augmentors reference and build a language-model
+query router over them. Multi, so a consumer gets an empty list when the `langchain4j-content-retriever`
+extension is not present.
 a|`Set<String> names`
+
+`Map<String,String> descriptions`
 |===
 
 == Support Language

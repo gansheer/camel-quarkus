@@ -29,7 +29,8 @@ import org.apache.camel.quarkus.component.langchain4j.content.retriever.Retrieve
 @ApplicationScoped
 public class BuilderRetrievers {
 
-    @Retriever("kb-builder")
+    // the description is only read by an augmentor that routes with a language model
+    @Retriever(value = "kb-builder", description = "Support articles: delivery delays, returns, refunds")
     RetrieverSpec kb() {
         return RetrieverSpec.endpoint("direct:retriever-kb")
                 .timeout(Duration.ofSeconds(5))

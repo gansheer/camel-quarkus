@@ -69,6 +69,7 @@ import org.apache.camel.quarkus.core.deployment.spi.CamelContextBuildItem;
 import org.apache.camel.quarkus.core.deployment.spi.CamelRuntimeTaskBuildItem;
 import org.jboss.jandex.AnnotationInstance;
 import org.jboss.jandex.AnnotationTarget;
+import org.jboss.jandex.AnnotationValue;
 import org.jboss.jandex.ClassInfo;
 import org.jboss.jandex.ClassType;
 import org.jboss.jandex.DotName;
@@ -132,14 +133,23 @@ class CamelRetrieverProcessor {
 
         Set<String> names = new TreeSet<>();
         List<String> configNames = new ArrayList<>();
-        for (String name : config.retrievers().keySet()) {
+        Map<String, String> descriptions = new TreeMap<>();
+        // a description is a build-time key too, so it creates a map entry of its own
+        List<String> withoutUri = new ArrayList<>();
+        for (Map.Entry<String, RetrieverBuildTimeConfig.RetrieverConfig> entry : config.retrievers().entrySet()) {
+            String name = entry.getKey();
             if (!name.matches(NAME_PATTERN)) {
                 validationErrors.produce(new ValidationErrorBuildItem(new ConfigurationException(
                         "Camel retriever name '" + name + "' may only contain letters, digits, '.', '_' and '-'")));
                 continue;
             }
+            if (entry.getValue().uri().isEmpty()) {
+                withoutUri.add(name);
+                continue;
+            }
             names.add(name);
             configNames.add(name);
+            description(entry.getValue().description().orElse(null)).ifPresent(d -> descriptions.put(name, d));
         }
 
         DotName retrieverAnnotation = DotName.createSimple(Retriever.class.getName());
@@ -190,6 +200,19 @@ class CamelRetrieverProcessor {
             }
             builderMethods.put(name, method);
             beanClasses.add(method.declaringClass().name().toString());
+            AnnotationValue description = annotation.value("description");
+            description(description != null ? description.asString() : null).ifPresent(d -> descriptions.put(name, d));
+        }
+
+        for (String name : withoutUri) {
+            validationErrors.produce(new ValidationErrorBuildItem(new ConfigurationException(builderMethods
+                    .containsKey(name)
+                            ? "Camel retriever '" + name + "' is declared with @Retriever, so its description comes from "
+                                    + "@Retriever(description = ...). Remove quarkus.camel.langchain4j.retriever." + name
+                                    + ".description."
+                            : "Camel retriever '" + name + "' has a description but no endpoint: set "
+                                    + "quarkus.camel.langchain4j.retriever." + name + ".uri, or declare the retriever "
+                                    + "with @Retriever.")));
         }
 
         if (!beanClasses.isEmpty()) {
@@ -199,8 +222,13 @@ class CamelRetrieverProcessor {
                     .build());
         }
 
-        retrieverNames.produce(new CamelRetrieverNamesBuildItem(names));
+        retrieverNames.produce(new CamelRetrieverNamesBuildItem(names, descriptions));
         declarations.produce(new CamelRetrieverDeclarationsBuildItem(configNames, builderMethods));
+    }
+
+    // a blank description is no description
+    private static Optional<String> description(String value) {
+        return value == null || value.isBlank() ? Optional.empty() : Optional.of(value.strip());
     }
 
     /**

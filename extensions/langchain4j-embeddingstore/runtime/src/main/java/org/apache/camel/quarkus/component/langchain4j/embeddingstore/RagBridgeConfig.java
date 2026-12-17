@@ -96,5 +96,61 @@ public interface RagBridgeConfig {
         @WithName("default")
         @WithDefault("false")
         boolean defaultAugmentor();
+
+        /**
+         * How the augmentor chooses the sources of each query. `default` retrieves from every source on every query,
+         * with no model call. `language-model` asks a chat model to pick the relevant sources from their
+         * descriptions, one more model call per query; every source then needs a description, and
+         * `router-fallback` must be set.
+         *
+         * @asciidoclet
+         */
+        @WithDefault("default")
+        Router router();
+
+        /**
+         * CDI bean name of the `ChatModel` the `language-model` router asks.
+         * Matches beans annotated with `@ModelName("name")` or `@Named("name")`.
+         * When not set, the default (unnamed) `ChatModel` is used.
+         *
+         * @asciidoclet
+         */
+        Optional<String> routerModelName();
+
+        /**
+         * What the `language-model` router does when the model call fails or its answer names no known source:
+         * `do-not-route` retrieves nothing, `route-to-all` retrieves from every source, `fail` fails the AI service
+         * call. Required with `router=language-model`: each choice changes what the answer is based on, so none is
+         * taken silently.
+         *
+         * @asciidoclet
+         */
+        Optional<RouterFallback> routerFallback();
+
+        /**
+         * What the embedding store holds, for the `language-model` router: say when to use the source, not how to
+         * query it. Required when the router is `language-model` and `embedding-store-name` is set. A Camel retriever
+         * carries its own description, set with `quarkus.camel.langchain4j.retriever.<name>.description` or
+         * `@Retriever(description = ...)`.
+         *
+         * @asciidoclet
+         */
+        Optional<String> embeddingStoreDescription();
+    }
+
+    enum Router {
+        /** Every source on every query. */
+        DEFAULT,
+        /** A chat model picks the sources of each query from their descriptions. */
+        LANGUAGE_MODEL
+    }
+
+    enum RouterFallback {
+        /** Retrieve nothing. */
+        DO_NOT_ROUTE,
+        /** Retrieve from every source. */
+        ROUTE_TO_ALL,
+        /** Fail the AI service call. */
+        FAIL
     }
 }

@@ -108,6 +108,26 @@ class RagAugmentorRetrieversValidationTest {
             public boolean defaultAugmentor() {
                 return false;
             }
+
+            @Override
+            public RagBridgeConfig.Router router() {
+                return RagBridgeConfig.Router.DEFAULT;
+            }
+
+            @Override
+            public Optional<String> routerModelName() {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<RagBridgeConfig.RouterFallback> routerFallback() {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> embeddingStoreDescription() {
+                return Optional.empty();
+            }
         };
         RagBridgeConfig config = new RagBridgeConfig() {
             @Override
